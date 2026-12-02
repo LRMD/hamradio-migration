@@ -16,3 +16,4 @@ __pycache__/
 *.swp
 .idea/
 .vscode/
+test/el10-vm/authorized_keys

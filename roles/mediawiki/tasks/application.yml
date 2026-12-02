@@ -172,6 +172,7 @@
       $rxrsHost = strtolower( preg_replace( '/:\d+$/', '', $_SERVER['HTTP_HOST'] ?? '' ) );
       $wgServer = in_array( $rxrsHost, {{ mw_server_hosts | to_json }}, true ) ? "https://$rxrsHost" : $wgCanonicalServer;
       unset( $rxrsHost );
+      {{ mw_extra_settings }}
 
 - name: SELinux contexts
   when: ansible_facts['selinux'].status == "enabled"

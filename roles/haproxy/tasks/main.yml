@@ -14,6 +14,11 @@
   loop: ["{{ haproxy_cert_dir }}", "{{ haproxy_map | dirname }}"]
 
 # ---- TLS: staging uses the legacy LE cert; after DNS cutover certbot takes over ----
+- name: Is the main certificate already managed by certbot?
+  ansible.builtin.stat:
+    path: /etc/letsencrypt/live/{{ site_domain }}/fullchain.pem
+  register: _le_main
+
 - name: Staging cert bundle from legacy (cert + chain + key)
   ansible.builtin.copy:
     content: |
@@ -25,7 +30,8 @@
     group: haproxy
     mode: "0640"
   no_log: true
-  when: not certbot_issue
+  # never overwrite a certbot-managed cert with the legacy one, whatever certbot_issue says
+  when: not certbot_issue and not _le_main.stat.exists
   notify: Reload haproxy
 
 - name: Host map

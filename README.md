@@ -192,6 +192,53 @@ Notes from the run:
 - The 282 `.htaccess` redirects carry absolute `https://hamradio.lt/wiki/...` targets from legacy, so on `new.hamradio.lt` they
   lead to `hamradio.lt`. That is harmless after cutover; before it, they land on legacy.
 
+## After cutover / future OS upgrades (EL10)
+
+- **Cutover done 2026-12-02.** `cutover_completed: true` makes `20-migrate.yml` refuse to run: re-running it would replace the
+  live DB with the old dump and delete files uploaded since. Override only on purpose: `-e allow_overwrite_live=true`.
+- `certbot_issue: true` is now set, and HAProxy's staging-cert task never overwrites a certificate that certbot manages.
+  (A plain run with the old default had briefly put the legacy cert back on 2026-12-02; it was restored the same evening.)
+- Roles accept **EL 9 and 10** (AlmaLinux, CentOS, Rocky). Per-version differences live in variables:
+  - `dnf_exclude_packages_by_major`: EL9 excludes initscripts and network-scripts; EL10 is empty (network-scripts no longer exists).
+  - The Remi release RPM follows the major version. MariaDB repos use `$releasever` (`rhel/10` exists for 12.3, checked 2026-12-02).
+  - `05-precheck.yml` checks the CPU level: RHEL/CentOS Stream/Rocky 10 need x86-64-v3, while AlmaLinux 10 also ships a v2 build.
+    wj2k-new supports v3 (Xeon E5-2630 v3).
+- Recommended path: **side-by-side**, as with this migration: a new EL10 instance, then `05` → `01` → `10` → data → verify → DNS.
+  An in-place upgrade (ELevate/leapp) is not an option inside an OpenVZ container.
+- Check before ordering: whether the provider has an **AlmaLinux 10 OpenVZ template**. Virtuozzo's public factory9 list showed none on 2026-12-02.
+  Also check that EL10's systemd runs on the node's 5.14 kernel. If either is unclear, choose a KVM VPS.
+- PHP on EL10: Remi still uses `dnf module` streams (DNF 4). Do not mix Remi's PHP with AppStream's PHP 8.3.
+
+## Test run: live host -> local CentOS Stream 10 container (2026-12-02)
+
+A rehearsal of the next migration. Nothing touches real DNS or Let's Encrypt, and the live host is only read.
+
+```bash
+test/el10-vm/run.sh --recreate                        # systemd + sshd "VM": ssh :2222, http :18080, https :18443
+test/make-test-ca.sh migration_data/test-el10/tls     # private CA + cert for all site names
+ansible-playbook -i inventory-test playbooks/10-platform.yml
+ansible-playbook -i inventory-test playbooks/20-migrate.yml   # read-only pull from wj2k + deploy
+ansible-playbook -i inventory-test playbooks/30-verify.yml    # container vs live site
+```
+
+- `inventory-test/` reuses `inventory/group_vars` through symlinks and adds `50-test.yml` overrides:
+  - source `wj2k-live` with `legacy_db_auth: socket`, staged under `migration_data/test-el10/`;
+  - `certbot_certs: []`, and e-mail turned off in the copy (`mw_extra_settings`);
+  - the lock is lifted only for this inventory. The production lock still fires.
+- The live host is in no targeted group. It is only read over ssh: rsync (sender), `mariadb-dump --single-transaction`, SELECT, sha1sum, and HTTP GET.
+- Verify reaches the container with `curl --connect-to` and `--cacert` (`verify_target_ports`, `verify_target_cacert`).
+- **Result:** FAIL=0 / WARN=0.
+  - DB: 27 metrics identical; 1152 pages identical; 811 files identical.
+  - HTTP: 347 URLs match, 282 of them redirects.
+  - Alt-host: OK.
+  - SMTP: AUTH OK.
+  - Rerun idempotent.
+- **EL10 findings (fixed in the roles):**
+  - The `fail2ban` meta-package pulls in `fail2ban-sendmail`, which brings in **exim**. The roles now install `fail2ban-server` + `fail2ban-firewalld`.
+  - EL10 ships HAProxy **3.0** (EL9: 2.8). The config validates unchanged.
+  - Apache 2.4.63, PHP 8.4 (Remi EL10 module), and MariaDB 12.3 (`rhel/10`) all work.
+  - Podman counts as a container, so it gets no chronyd.
+
 ## Open items / TODO
 
 - New host name and IP (inventory). If the host is behind NAT, set `verify_target_ip`.

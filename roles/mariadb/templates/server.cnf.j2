@@ -6,7 +6,7 @@ skip-name-resolve
 character-set-server = utf8mb4
 collation-server = utf8mb4_unicode_ci
 max_allowed_packet = 64M          # legacy 1M is too small for MW imports
-innodb_buffer_pool_size = {{ ((ansible_facts['memtotal_mb'] * 0.30) | int) }}M
+innodb_buffer_pool_size = {{ mariadb_buffer_pool_mb | default((ansible_facts['memtotal_mb'] * 0.30) | int) }}M
 innodb_file_per_table = 1
 sql_mode = STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
 # Legacy my.cnf had aria/innodb encrypt-* flags without a key-management plugin,

@@ -1,6 +1,23 @@
 ---
-legacy_ssh: "{{ hostvars['rxrs-legacy'].ansible_user }}@{{ hostvars['rxrs-legacy'].ansible_host }}"
+# Inventory name of the host to copy FROM (read-only). Old CentOS 7 server by default; for a
+# next migration point it at the current live host (e.g. wj2k-new) with legacy_db_auth: socket.
+source_host: rxrs-legacy
+legacy_ssh: "{{ hostvars[source_host].ansible_user }}@{{ hostvars[source_host].ansible_host }}"
 legacy_ssh_opts: "-o BatchMode=yes -o ConnectTimeout=15"
+
+# How to reach MariaDB on the source, without the password ever leaving it:
+#   webmin - CentOS 7 Virtualmin host: root password read from Webmin's config into MYSQL_PWD
+#   socket - hosts built by these playbooks: root@localhost authenticates via unix_socket
+legacy_db_auth: webmin
+legacy_db_env: >-
+  {{ 'export MYSQL_PWD="$(sed -n "s/^pass=//p" /etc/webmin/mysql/config)";' if legacy_db_auth == 'webmin' else '' }}
+legacy_mysql: "{{ 'mysql -uroot' if legacy_db_auth == 'webmin' else 'mariadb' }}"
+legacy_mysqldump: "{{ 'mysqldump -uroot' if legacy_db_auth == 'webmin' else 'mariadb-dump' }}"
+
+# Copy the site's TLS cert/key from the source home dir (old Virtualmin layout). Off for sources
+# that keep certificates elsewhere, or for tests that bring their own certificate.
+legacy_pull_tls: true
+
 # Excluded from the file pull: legacy DB dumps exposed in webroot, MW caches
 legacy_rsync_excludes:
   - "/w/*.sql.gz"

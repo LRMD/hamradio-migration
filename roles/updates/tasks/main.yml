@@ -82,13 +82,14 @@
   ansible.builtin.shell: dnf -q --refresh repoquery --upgrades {{ dnf_exclude_packages | join(' ') }}
   register: _offered
   changed_when: false
+  when: dnf_exclude_packages | length > 0
 
 - name: Assert exclusions + timer
   ansible.builtin.assert:
     that:
       - (_eff.stdout | from_json).dnf | intersect(dnf_exclude_packages) | length == dnf_exclude_packages | length
       - (_eff.stdout | from_json).automatic | intersect(dnf_exclude_packages) | length == dnf_exclude_packages | length
-      - _offered.stdout | trim | length == 0
+      - (_offered.stdout | default('')) | trim | length == 0
     success_msg: "Excluded from dnf and dnf-automatic: {{ dnf_exclude_packages | join(', ') }}"
 
 - name: Next scheduled run

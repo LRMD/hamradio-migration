@@ -4,7 +4,7 @@
   ansible.builtin.shell: >
     set -o pipefail;
     ssh {{ legacy_ssh_opts }} {{ legacy_ssh }}
-    'export MYSQL_PWD="$(sed -n "s/^pass=//p" /etc/webmin/mysql/config)"; mysql -uroot -B -N --force {{ mw_db_name }}'
+    '{{ legacy_db_env }} {{ legacy_mysql }} -B -N --force {{ mw_db_name }}'
     < {{ role_path }}/../verify/files/baseline.sql
     > {{ migration_data_dir }}/baseline/legacy_db.tsv
   args: {executable: /bin/bash}
@@ -14,7 +14,7 @@
   ansible.builtin.shell: >
     set -o pipefail;
     ssh {{ legacy_ssh_opts }} {{ legacy_ssh }}
-    'export MYSQL_PWD="$(sed -n "s/^pass=//p" /etc/webmin/mysql/config)"; mysql -uroot -B -N {{ mw_db_name }}'
+    '{{ legacy_db_env }} {{ legacy_mysql }} -B -N {{ mw_db_name }}'
     < {{ role_path }}/../verify/files/pages.sql
     > {{ migration_data_dir }}/baseline/legacy_pages.tsv
   args: {executable: /bin/bash}

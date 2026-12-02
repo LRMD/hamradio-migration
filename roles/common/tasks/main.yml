@@ -1,14 +1,16 @@
 ---
-- name: Assert target is AlmaLinux 9
+- name: Assert supported OS (EL 9 or 10)
   ansible.builtin.assert:
     that:
-      - ansible_facts['distribution'] == "AlmaLinux"
-      - ansible_facts['distribution_major_version'] == "9"
-    fail_msg: "Target must be AlmaLinux 9 (got {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }})"
+      - ansible_facts['distribution'] in supported_distributions
+      - ansible_facts['distribution_major_version'] in supported_major_versions
+    fail_msg: >-
+      Unsupported target {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
+      (supported: {{ supported_distributions | join('/') }} {{ supported_major_versions | join('/') }})
 
 - name: Detect container (OpenVZ/LXC have no clock, kernel modules or SELinux of their own)
   ansible.builtin.set_fact:
-    is_container: "{{ ansible_facts['virtualization_role'] == 'guest' and ansible_facts['virtualization_type'] in ['openvz', 'lxc', 'container', 'virtuozzo'] }}"
+    is_container: "{{ ansible_facts['virtualization_role'] == 'guest' and ansible_facts['virtualization_type'] in ['openvz', 'lxc', 'container', 'virtuozzo', 'podman', 'docker'] }}"
 
 - name: Set hostname (skipped when left to the OpenVZ panel)
   ansible.builtin.hostname:
@@ -45,7 +47,9 @@
     name:
       - chrony
       - firewalld
-      - fail2ban
+      # not the `fail2ban` meta package: on EL10 its fail2ban-sendmail drags in an MTA (exim)
+      - fail2ban-server
+      - fail2ban-firewalld
       - rsync
       - tar
       - git

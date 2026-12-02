@@ -20,14 +20,27 @@
     - name: Platform facts
       ansible.builtin.assert:
         that:
-          - ansible_facts['distribution'] == "AlmaLinux"
-          - ansible_facts['distribution_major_version'] == "9"
+          - ansible_facts['distribution'] in ['AlmaLinux', 'CentOS', 'Rocky']
+          - ansible_facts['distribution_major_version'] in ['9', '10']
           - ansible_facts['kernel'] is version('5.14', '>=')     # OpenVZ 7 nodes run 3.10 -> unsupported for EL9
           - ansible_facts['memtotal_mb'] >= precheck_min_mem_mb
           - (ansible_facts['mounts'] | selectattr('mount', 'eq', '/') | first).size_available > precheck_min_free_gb * 1024**3
         success_msg: >-
           {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}, kernel {{ ansible_facts['kernel'] }},
           virt={{ ansible_facts['virtualization_type'] }}, mem={{ ansible_facts['memtotal_mb'] }}MB, vcpu={{ ansible_facts['processor_vcpus'] }}
+
+    - name: CPU micro-architecture levels this host can run
+      ansible.builtin.shell: /usr/lib64/ld-linux-x86-64.so.2 --help | grep -oE 'x86-64-v[234] \(supported' | cut -d' ' -f1
+      register: _isa
+      changed_when: false
+
+    - name: EL10 needs x86-64-v3 (RHEL/CentOS Stream/Rocky 10); AlmaLinux 10 also has a v2 build
+      ansible.builtin.assert:
+        that: >-
+          ansible_facts['distribution_major_version'] != '10'
+          or 'x86-64-v3' in _isa.stdout_lines
+          or ansible_facts['distribution'] == 'AlmaLinux'
+        success_msg: "CPU levels: {{ _isa.stdout_lines | join(', ') }}"
 
     - name: systemd state
       ansible.builtin.command: systemctl is-system-running
@@ -67,8 +80,8 @@
       vars:
         excluded_packages: "{{ (lookup('ansible.builtin.file', playbook_dir ~ '/../roles/common/defaults/main.yml') | from_yaml).excluded_packages }}"
 
-    - name: Ports 80/443 free for HAProxy
-      ansible.builtin.shell: ss -Htln '( sport = :80 or sport = :443 )' | grep -v haproxy || true
+    - name: Ports 80/443 free for HAProxy (or already held by it)
+      ansible.builtin.shell: ss -Htlnp '( sport = :80 or sport = :443 )' | grep -v '"haproxy"' || true
       register: _ports
       changed_when: false
       failed_when: _ports.stdout | length > 0

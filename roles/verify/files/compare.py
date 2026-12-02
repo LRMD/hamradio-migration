@@ -22,6 +22,17 @@ import urllib.parse
 
 FAIL, WARN, OK = "FAIL", "WARN", "OK"
 findings = []
+# How to reach the NEW host: normally just its IP. A test target behind published ports (local
+# container) sets --new-port-map 443=18443,80=18080 and a private CA via --new-cacert.
+NEW = {"ip": None, "ports": {}, "cacert": ""}
+
+
+def pin(domain, ip, port):
+    """curl args that send <domain>:<port> to ip without touching DNS (URL/Host header unchanged)."""
+    if ip == NEW["ip"] and (NEW["ports"] or NEW["cacert"]):
+        a = ["--connect-to", f"{domain}:{port}:{ip}:{NEW['ports'].get(port, port)}"]
+        return a + (["--cacert", NEW["cacert"]] if NEW["cacert"] else [])
+    return ["--resolve", f"{domain}:{port}:{ip}"]
 
 
 def add(level, area, msg):
@@ -47,7 +58,7 @@ def curl(domain, ip, path, scheme="https", follow=False):
     port = 443 if scheme == "https" else 80
     url = f"{scheme}://{domain}{path}"
     cmd = ["curl", "-s", "-o", "-", "-w", "\n__META__%{http_code} %{redirect_url}",
-           "--max-time", "30", "--resolve", f"{domain}:{port}:{ip}", url] + (["-L"] if follow else [])
+           "--max-time", "30", *pin(domain, ip, port), url] + (["-L"] if follow else [])
     r = subprocess.run(cmd, capture_output=True)
     body, _, meta = r.stdout.rpartition(b"\n__META__")
     code, _, loc = meta.decode().partition(" ")
@@ -192,7 +203,7 @@ def check_http(args, pages):
 def curl_head(domain, ip, path):
     """Status + response headers (lower-cased names) via GET, pinned to ip."""
     r = subprocess.run(["curl", "-s", "-o", "/dev/null", "-D", "-", "--max-time", "30",
-                        "--resolve", f"{domain}:443:{ip}", f"https://{domain}{path}"],
+                        *pin(domain, ip, 443), f"https://{domain}{path}"],
                        capture_output=True, text=True)
     lines = r.stdout.splitlines()
     code = int(lines[0].split()[1]) if lines and len(lines[0].split()) > 1 else 0
@@ -230,7 +241,7 @@ def check_alt_host(args, pages):
     if "x-robots-tag" in h:
         add(FAIL, "alt-host", f"{d}: unexpected X-Robots-Tag {h['x-robots-tag']!r} on the main name")
     tls = subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "%{ssl_verify_result}", "--max-time", "15",
-                          "--resolve", f"{alt}:443:{ip}", f"https://{alt}/"], capture_output=True, text=True).stdout
+                          *pin(alt, ip, 443), f"https://{alt}/"], capture_output=True, text=True).stdout
     if tls != "0":
         add(FAIL, "alt-host", f"{alt}: TLS certificate does not verify (curl ssl_verify_result={tls})")
     if not bad:
@@ -269,7 +280,11 @@ def main():
     ap.add_argument("--similarity", type=float, default=0.90)
     ap.add_argument("--skip-http", action="store_true")
     ap.add_argument("--alt-domain", default="", help="second name served by the new host, e.g. new.hamradio.lt")
+    ap.add_argument("--new-port-map", default="", help="e.g. 443=18443,80=18080 (new host behind published ports)")
+    ap.add_argument("--new-cacert", default="", help="CA bundle for the new host's certificate (test CA)")
     args = ap.parse_args()
+    NEW["ip"], NEW["cacert"] = args.new_ip, args.new_cacert
+    NEW["ports"] = {int(k): int(v) for k, v in (x.split("=") for x in args.new_port_map.split(",") if x)}
     b = f"{args.data}/baseline"
 
     check_db(b)

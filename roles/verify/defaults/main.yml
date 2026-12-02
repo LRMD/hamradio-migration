@@ -4,3 +4,7 @@ verify_sample_pages: 50
 verify_similarity: 0.90
 # Set to an address to also send a real test mail through MediaWiki's own mailer.
 verify_send_test_email_to: ""
+# Only for a target reached through published ports (local test container): {443: 18443, 80: 18080},
+# plus the private CA that signed its test certificate. Empty for real hosts.
+verify_target_ports: {}
+verify_target_cacert: ""

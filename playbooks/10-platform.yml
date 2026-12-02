@@ -18,7 +18,7 @@
       register: _tls
     - name: Fetch TLS from legacy
       ansible.builtin.include_role: {name: legacy_extract, tasks_from: tls}
-      when: not _tls.stat.exists
+      when: not _tls.stat.exists and (legacy_pull_tls | default(true) | bool)
 
 - name: Tier 1 - web tier
   hosts: target

@@ -48,3 +48,7 @@ mw_use_imagemagick: true
 # Host names MediaWiki builds its own links for. www.hamradio.lt is left out on purpose:
 # legacy gave it links to hamradio.lt (fixed $wgServer), and that behaviour is kept.
 mw_server_hosts: ["{{ site_domain }}", "{{ site_migration_host }}"]
+
+# Extra PHP appended to the managed LocalSettings block (e.g. test copies turn off e-mail so
+# queued notifications in the copied DB are never sent to real users)
+mw_extra_settings: ""

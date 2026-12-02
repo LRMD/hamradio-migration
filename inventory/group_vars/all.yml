@@ -26,3 +26,8 @@ mediawiki_branch: "REL1_47"
 mw_db_name: wiki
 mw_db_user: wiki
 mw_db_host: localhost          # DB is localhost-only (socket)
+
+# DNS for hamradio.lt/www moved to the new host on 2026-12-02. From now on the NEW host holds the
+# live data: playbooks/20-migrate.yml refuses to run (it would overwrite the live DB with the old
+# dump and delete files uploaded since). Override only on purpose: -e allow_overwrite_live=true
+cutover_completed: true

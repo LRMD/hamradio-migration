@@ -5,7 +5,7 @@
   # chronyd only on VMs: OpenVZ/LXC containers take the clock from the host (roles/common)
   loop: >-
     {{ ['haproxy', 'httpd', 'php-fpm', 'mariadb', 'firewalld', 'fail2ban', 'dnf-automatic.timer']
-       + ([] if ansible_facts['virtualization_type'] in ['openvz', 'lxc', 'container', 'virtuozzo'] else ['chronyd']) }}
+       + ([] if ansible_facts['virtualization_type'] in ['openvz', 'lxc', 'container', 'virtuozzo', 'podman', 'docker'] else ['chronyd']) }}
   changed_when: false
 
 - name: Versions
@@ -105,7 +105,9 @@
 
 - name: New siteinfo (pinned to new IP)
   ansible.builtin.shell: >
-    curl -sSf --resolve {{ site_domain }}:443:{{ verify_target_ip }}
+    curl -sSf
+    {% if verify_target_ports or verify_target_cacert %}--connect-to {{ site_domain }}:443:{{ verify_target_ip }}:{{ verify_target_ports[443] | default(443) }}
+    {{ ('--cacert ' ~ verify_target_cacert) if verify_target_cacert else '' }}{% else %}--resolve {{ site_domain }}:443:{{ verify_target_ip }}{% endif %}
     'https://{{ site_domain }}/w/api.php?action=query&meta=siteinfo&siprop=statistics&format=json'
     > {{ migration_data_dir }}/baseline/new_siteinfo.json
   delegate_to: localhost
@@ -124,6 +126,8 @@
     --sample {{ verify_sample_pages }}
     --similarity {{ verify_similarity }}
     --alt-domain {{ site_migration_host }}
+    {% if verify_target_ports %}--new-port-map {{ verify_target_ports.items() | map('join', '=') | join(',') }}{% endif %}
+    {% if verify_target_cacert %}--new-cacert {{ verify_target_cacert }}{% endif %}
   register: _cmp
   delegate_to: localhost
   become: false

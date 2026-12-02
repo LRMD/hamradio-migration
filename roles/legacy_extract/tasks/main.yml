@@ -1,6 +1,6 @@
 ---
 # READ-ONLY CONTRACT: every command below runs on the controller and talks to the
-# legacy host over ssh. Remote side only executes read operations (cat/find/sha1sum,
+# source host ({{ source_host }}) over ssh. Remote side only executes read operations (cat/find/sha1sum,
 # mysqldump --single-transaction, SELECT, rsync in *sender* mode). Nothing is written
 # on the legacy host; the MariaDB root password never leaves it (read from Webmin's
 # config into MYSQL_PWD in the remote shell).
@@ -23,13 +23,14 @@
 
 - name: Pull TLS material (for staging only)
   ansible.builtin.include_tasks: tls.yml
+  when: legacy_pull_tls | bool
 
 - name: Stream DB dump (consistent InnoDB snapshot, binary charset as MW recommends)
   ansible.builtin.shell: >
     set -o pipefail;
     ssh {{ legacy_ssh_opts }} {{ legacy_ssh }}
-    'export MYSQL_PWD="$(sed -n "s/^pass=//p" /etc/webmin/mysql/config)";
-    mysqldump -uroot --single-transaction --quick --skip-lock-tables
+    '{{ legacy_db_env }}
+    {{ legacy_mysqldump }} --single-transaction --quick --skip-lock-tables
     --default-character-set=binary --hex-blob --routines --triggers --events
     {{ mw_db_name }} | gzip -1'
     > {{ migration_data_dir }}/{{ mw_db_name }}.sql.gz.part

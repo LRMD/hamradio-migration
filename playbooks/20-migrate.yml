@@ -5,6 +5,19 @@
 # Rehearsal:   ansible-playbook playbooks/20-migrate.yml
 # Final sync:  ansible-playbook playbooks/20-migrate.yml -e mw_reimport=true
 #              (freeze edits on legacy first - see README "Cutover")
+- name: Safety lock - the new host is live
+  hosts: localhost
+  gather_facts: false
+  tags: [always]
+  tasks:
+    - name: Refuse to overwrite live data after cutover
+      ansible.builtin.assert:
+        that: not (cutover_completed | default(false) | bool) or (allow_overwrite_live | default(false) | bool)
+        fail_msg: >-
+          cutover_completed is true: hamradio.lt is live on the new host. This playbook would replace its DB with
+          the legacy dump and delete files uploaded since. For a next migration, point legacy_extract at the
+          current host instead. Override (destructive): -e allow_overwrite_live=true
+
 - name: Extract from legacy (controller-side, read-only on legacy)
   hosts: localhost
   gather_facts: false

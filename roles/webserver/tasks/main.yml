@@ -1,7 +1,7 @@
 ---
 - name: Remi repo
   ansible.builtin.dnf:
-    name: "https://rpms.remirepo.net/enterprise/remi-release-9.rpm"
+    name: "https://rpms.remirepo.net/enterprise/remi-release-{{ ansible_facts['distribution_major_version'] }}.rpm"
     state: present
     disable_gpg_check: true   # bootstrap package; repo itself is gpg-checked
 
