@@ -1,0 +1,61 @@
+---
+- name: MariaDB upstream repo ({{ mariadb_version }})
+  ansible.builtin.yum_repository:
+    name: mariadb
+    description: "MariaDB {{ mariadb_version }}"
+    # Primary: MariaDB's own CDN (same as mariadb_repo_setup). Tracks the latest {{ mariadb_version }}.x
+    # and always redirects to Google Cloud Storage. rpm.mariadb.org is only a fallback: its mirror
+    # redirector picks a random mirror per request, and some (e.g. distrohub.kyiv.ua) are unreachable
+    # from this host, which made `dnf install` fail at random (2026-12-02).
+    baseurl:
+      - "https://dlm.mariadb.com/repo/mariadb-server/{{ mariadb_version }}/yum/rhel/$releasever/$basearch"
+      - "https://rpm.mariadb.org/{{ mariadb_version }}/rhel/$releasever/$basearch"
+    gpgkey:
+      - https://supplychain.mariadb.com/MariaDB-Server-GPG-KEY
+      - https://rpm.mariadb.org/RPM-GPG-KEY-MariaDB
+    gpgcheck: true
+    module_hotfixes: true
+    retries: "10"
+
+- name: Install MariaDB
+  ansible.builtin.dnf:
+    name: [MariaDB-server, MariaDB-client, MariaDB-backup, python3-PyMySQL]
+    state: present
+
+- name: Server config
+  ansible.builtin.template:
+    src: server.cnf.j2
+    dest: /etc/my.cnf.d/zz-rxrs.cnf
+    mode: "0644"
+  notify: Restart mariadb
+
+- name: MariaDB running
+  ansible.builtin.systemd:
+    name: mariadb
+    enabled: true
+    state: started
+
+- name: Flush handlers so config is live before DB work
+  ansible.builtin.meta: flush_handlers
+
+# root@localhost uses unix_socket auth by default in MariaDB >= 10.4: no password stored anywhere.
+- name: Remove anonymous users
+  ansible.mariadb.mariadb_user:
+    name: ""
+    host_all: true
+    state: absent
+    login_unix_socket: /var/lib/mysql/mysql.sock
+
+- name: Remove test database
+  ansible.mariadb.mariadb_db:
+    name: test
+    state: absent
+    login_unix_socket: /var/lib/mysql/mysql.sock
+
+- name: Application database
+  ansible.mariadb.mariadb_db:
+    name: "{{ mw_db_name }}"
+    encoding: utf8mb3
+    collation: utf8mb3_lithuanian_ci   # legacy schema default (tables themselves are binary)
+    state: present
+    login_unix_socket: /var/lib/mysql/mysql.sock

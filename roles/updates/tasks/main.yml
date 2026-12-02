@@ -1,0 +1,100 @@
+---
+- name: dnf.conf - permanently exclude {{ dnf_exclude_packages | join(', ') }}
+  community.general.ini_file:
+    path: /etc/dnf/dnf.conf
+    section: main
+    option: excludepkgs
+    value: "{{ dnf_exclude_packages | join(',') }}"
+    no_extra_spaces: true
+    mode: "0644"
+
+- name: Install dnf-automatic
+  ansible.builtin.dnf:
+    name: dnf-automatic
+    state: present
+
+- name: automatic.conf
+  community.general.ini_file:
+    path: /etc/dnf/automatic.conf
+    section: "{{ item.s }}"
+    option: "{{ item.o }}"
+    value: "{{ item.v }}"
+    mode: "0644"
+  loop:
+    - {s: commands, o: upgrade_type,     v: "{{ dnf_automatic_upgrade_type }}"}
+    - {s: commands, o: download_updates, v: "yes"}
+    - {s: commands, o: apply_updates,    v: "yes"}
+    - {s: commands, o: random_sleep,     v: "{{ dnf_automatic_random_sleep }}"}
+    - {s: commands, o: reboot,           v: "{{ dnf_automatic_reboot }}"}
+    - {s: emitters, o: emit_via,         v: stdio}
+    # also pinned here: [base] overrides dnf.conf for dnf-automatic runs
+    - {s: base,     o: excludepkgs,      v: "{{ dnf_exclude_packages | join(',') }}"}
+  loop_control: {label: "[{{ item.s }}] {{ item.o }}={{ item.v }}"}
+
+- name: Timer override dir
+  ansible.builtin.file: {path: /etc/systemd/system/dnf-automatic.timer.d, state: directory, mode: "0755"}
+
+- name: Timer schedule
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/dnf-automatic.timer.d/override.conf
+    content: |
+      # Managed by Ansible
+      [Timer]
+      OnCalendar=
+      OnCalendar={{ dnf_automatic_on_calendar }}
+      Persistent=true
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Only one dnf-automatic timer active (the apply-mode one is configured via automatic.conf)
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: false
+    state: stopped
+  loop: [dnf-automatic-install.timer, dnf-automatic-download.timer, dnf-automatic-notifyonly.timer]
+  failed_when: false
+
+- name: Flush handlers
+  ansible.builtin.meta: flush_handlers
+
+- name: dnf-automatic.timer enabled
+  ansible.builtin.systemd:
+    name: dnf-automatic.timer
+    enabled: true
+    state: started
+
+# ---------------- ensure: verify what dnf will actually do ----------------
+- name: Effective excludes as dnf sees them (main + automatic config)
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import dnf, json, configparser
+        b = dnf.Base(); b.conf.read()
+        a = configparser.ConfigParser(); a.read('/etc/dnf/automatic.conf')
+        print(json.dumps({"dnf": sorted(b.conf.excludepkgs),
+                          "automatic": sorted(x.strip() for x in a.get('base', 'excludepkgs', fallback='').replace(',', ' ').split())}))
+  register: _eff
+  changed_when: false
+
+- name: Excluded packages are never offered as upgrades
+  ansible.builtin.shell: dnf -q --refresh repoquery --upgrades {{ dnf_exclude_packages | join(' ') }}
+  register: _offered
+  changed_when: false
+
+- name: Assert exclusions + timer
+  ansible.builtin.assert:
+    that:
+      - (_eff.stdout | from_json).dnf | intersect(dnf_exclude_packages) | length == dnf_exclude_packages | length
+      - (_eff.stdout | from_json).automatic | intersect(dnf_exclude_packages) | length == dnf_exclude_packages | length
+      - _offered.stdout | trim | length == 0
+    success_msg: "Excluded from dnf and dnf-automatic: {{ dnf_exclude_packages | join(', ') }}"
+
+- name: Next scheduled run
+  ansible.builtin.command: systemctl list-timers dnf-automatic.timer --no-pager --no-legend
+  register: _next
+  changed_when: false
+
+- name: Show schedule
+  ansible.builtin.debug: {msg: "{{ _next.stdout }}"}

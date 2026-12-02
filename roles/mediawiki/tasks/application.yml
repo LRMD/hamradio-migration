@@ -1,0 +1,211 @@
+---
+- name: Build prerequisites
+  ansible.builtin.dnf:
+    name: [git, unzip]
+    state: present
+
+- name: Build dir for {{ mediawiki_version }}
+  ansible.builtin.file:
+    path: "{{ mw_build_root }}/{{ mediawiki_version }}"
+    state: directory
+    mode: "0755"
+
+- name: Download & unpack MediaWiki {{ mediawiki_version }}
+  ansible.builtin.unarchive:
+    src: "{{ mw_tarball_url }}"
+    dest: "{{ mw_build_root }}/{{ mediawiki_version }}"
+    remote_src: true
+    extra_opts: [--strip-components=1]
+    creates: "{{ mw_build_root }}/{{ mediawiki_version }}/index.php"
+
+- name: Which loaded extensions/skins are missing from the tarball
+  ansible.builtin.stat:
+    path: "{{ mw_build_root }}/{{ mediawiki_version }}/{{ 'skins' if (mw_extra_sources[item].skin | default(false)) else 'extensions' }}/{{ item }}"
+  loop: "{{ mw_extra_sources.keys() | list }}"
+  register: _bundled
+
+- name: Fetch non-bundled extensions/skins
+  ansible.builtin.git:
+    repo: "{{ mw_extra_sources[item.item].repo }}"
+    version: "{{ mw_extra_sources[item.item].version }}"
+    # stat results have no .path when the target does not exist, so build it from the name
+    dest: "{{ mw_build_root }}/{{ mediawiki_version }}/{{ 'skins' if (mw_extra_sources[item.item].skin | default(false)) else 'extensions' }}/{{ item.item }}"
+    depth: 1
+  loop: "{{ _bundled.results }}"
+  loop_control: {label: "{{ item.item }}"}
+  when: not item.stat.exists
+
+- name: Every loaded extension/skin is present in build
+  ansible.builtin.stat:
+    path: "{{ mw_build_root }}/{{ mediawiki_version }}/{{ item }}"
+  loop: >-
+    {{ (mw_loaded_extensions | map('regex_replace', '^', 'extensions/') | map('regex_replace', '$', '/extension.json') | list)
+    + (mw_loaded_skins | map('regex_replace', '^', 'skins/') | map('regex_replace', '$', '/skin.json') | list) }}
+  register: _ext_ok
+  failed_when: not _ext_ok.stat.exists
+
+# No composer run: the release tarball's vendor/ already holds every bundled extension's
+# dependencies, pinned and tested by the MW release. Of the cloned extensions only DataTransfer
+# declares any (psr/http-message ^1, conflicting with core's 2.0), and only for its optional
+# spreadsheet import, which it hides when PhpSpreadsheet is absent. Legacy never had it either.
+- name: No composer.local.json in the build (left by an earlier composer attempt)
+  ansible.builtin.file:
+    path: "{{ mw_build_root }}/{{ mediawiki_version }}/composer.local.json"
+    state: absent
+
+- name: Cloned extensions declaring composer runtime deps (informational)
+  ansible.builtin.shell: |
+    cd {{ mw_build_root }}/{{ mediawiki_version }}
+    for e in {{ mw_extra_sources.keys() | join(' ') }}; do
+      for d in extensions skins; do
+        f=$d/$e/composer.json; [ -d $d/$e/.git ] && [ -f $f ] || continue
+        python3 -I -c 'import json,sys; r=[k for k in json.load(open(sys.argv[1])).get("require",{}) if not k.startswith(("php","ext-","composer/"))]; r and print(sys.argv[1], r)' $f
+      done
+    done
+  register: _ext_deps
+  changed_when: false
+
+- name: Show optional deps that are NOT installed
+  ansible.builtin.debug:
+    msg: "{{ _ext_deps.stdout_lines | default(['none']) }}"
+
+- name: Docroot exists
+  ansible.builtin.file:
+    path: "{{ site_docroot }}"
+    state: directory
+    owner: "{{ site_user }}"
+    group: "{{ site_user }}"
+    mode: "0750"
+
+- name: Allow apache into docroot (legacy used suexec; here apache needs group read)
+  ansible.builtin.user:
+    name: apache
+    groups: "{{ site_user }}"
+    append: true
+  register: _apache_groups
+
+- name: Restart httpd so its workers pick up the new group (else 403 on every static file)
+  ansible.builtin.systemd:
+    name: httpd
+    state: restarted
+  when: _apache_groups is changed
+
+- name: Static site content (everything outside /w; legacy is source of truth)
+  ansible.posix.synchronize:
+    src: "{{ migration_data_dir }}/files/public_html/"
+    dest: "{{ site_docroot }}/"
+    archive: true
+    delete: true
+    rsync_opts: ["--exclude=/w", "--chown={{ site_user }}:{{ site_user }}"]
+
+- name: MediaWiki code into place (keeps images/, cache/, LocalSettings.php)
+  ansible.builtin.command: >
+    rsync -a --delete --chown={{ site_user }}:{{ site_user }}
+    --exclude=/images --exclude=/cache --exclude=/LocalSettings.php --exclude=.git
+    {{ mw_build_root }}/{{ mediawiki_version }}/ {{ mw_dir }}/
+  changed_when: true
+
+- name: Uploaded files (w/images)
+  ansible.posix.synchronize:
+    src: "{{ migration_data_dir }}/files/public_html/w/images/"
+    dest: "{{ mw_dir }}/images/"
+    archive: true
+    delete: true
+    rsync_opts: ["--exclude=/thumb", "--exclude=/tmp", "--chown={{ site_user }}:{{ site_user }}"]
+
+- name: Carry-over site files inside MW tree
+  ansible.builtin.copy:
+    src: "{{ migration_data_dir }}/files/public_html/w/{{ item }}"
+    dest: "{{ mw_dir }}/{{ item }}"
+    owner: "{{ site_user }}"
+    group: "{{ site_user }}"
+    mode: "0644"
+  loop: "{{ mw_carry_over_files }}"
+
+- name: Writable dirs
+  ansible.builtin.file:
+    path: "{{ mw_dir }}/{{ item }}"
+    state: directory
+    owner: "{{ site_user }}"
+    group: "{{ site_user }}"
+    mode: "0755"
+  loop: [images, cache]
+
+- name: LocalSettings.php from legacy (preserves $wgSecretKey, DB creds, SMTP)
+  ansible.builtin.copy:
+    src: "{{ migration_data_dir }}/files/public_html/w/LocalSettings.php"
+    dest: "{{ mw_dir }}/LocalSettings.php"
+    owner: "{{ site_user }}"
+    group: "{{ site_user }}"
+    mode: "0640"
+  register: _ls_copied
+
+- name: LocalSettings - drop display_errors (leaks paths on fatal errors)
+  ansible.builtin.lineinfile:
+    path: "{{ mw_dir }}/LocalSettings.php"
+    regexp: "^\\s*ini_set\\(\\s*'display_errors'"
+    state: absent
+
+- name: LocalSettings - DB server
+  ansible.builtin.lineinfile:
+    path: "{{ mw_dir }}/LocalSettings.php"
+    regexp: '^\$wgDBserver\s*='
+    line: '$wgDBserver = "{{ mw_db_host }}";'
+
+- name: LocalSettings - migration overrides
+  ansible.builtin.blockinfile:
+    path: "{{ mw_dir }}/LocalSettings.php"
+    marker: "# {mark} ANSIBLE MANAGED: AlmaLinux 9 migration overrides"
+    block: |
+      {% if mw_use_imagemagick %}
+      $wgUseImageMagick = true;
+      $wgImageMagickConvertCommand = "/usr/bin/convert";
+      {% endif %}
+      $wgDiff3 = "/usr/bin/diff3";
+      # HAProxy on loopback is a trusted proxy: take the client IP from X-Forwarded-For
+      # (blocks, AbuseFilter, rate limits and CheckUser would otherwise all see 127.0.0.1)
+      $wgCdnServersNoPurge = [ '127.0.0.1', '::1' ];
+      # Serve under every name in mw_server_hosts: links and redirects stay on the name the
+      # visitor used (new.hamradio.lt must not bounce to hamradio.lt, which is still legacy
+      # before cutover). Unknown Host headers and CLI (maintenance, jobs) use the canonical name.
+      $wgCanonicalServer = "https://{{ site_domain }}";
+      $rxrsHost = strtolower( preg_replace( '/:\d+$/', '', $_SERVER['HTTP_HOST'] ?? '' ) );
+      $wgServer = in_array( $rxrsHost, {{ mw_server_hosts | to_json }}, true ) ? "https://$rxrsHost" : $wgCanonicalServer;
+      unset( $rxrsHost );
+
+- name: SELinux contexts
+  when: ansible_facts['selinux'].status == "enabled"
+  block:
+    - name: Read-only content
+      community.general.sefcontext:
+        target: "{{ site_docroot }}(/.*)?"
+        setype: httpd_sys_content_t
+    - name: Writable content
+      community.general.sefcontext:
+        target: "{{ mw_dir }}/(images|cache)(/.*)?"
+        setype: httpd_sys_rw_content_t
+    - name: restorecon
+      ansible.builtin.command: restorecon -RF {{ site_home }}
+      changed_when: false
+
+- name: Schema upgrade 1.40 -> {{ mediawiki_version }}
+  ansible.builtin.command: "{{ mw_php }} maintenance/run.php update --quick"
+  args: {chdir: "{{ mw_dir }}"}
+  become: true
+  become_user: "{{ site_user }}"
+  register: _upd
+  changed_when: "'Done in' in _upd.stdout"
+
+- name: Rebuild search index (legacy searchindex was MyISAM, not snapshot-consistent)
+  ansible.builtin.command: "{{ mw_php }} maintenance/run.php rebuildtextindex"
+  args: {chdir: "{{ mw_dir }}"}
+  become: true
+  become_user: "{{ site_user }}"
+  changed_when: true
+
+- name: Drain job queue
+  ansible.builtin.command: "{{ mw_php }} maintenance/run.php runJobs --memory-limit=512M"
+  args: {chdir: "{{ mw_dir }}"}
+  become: true
+  become_user: "{{ site_user }}"
+  changed_when: false

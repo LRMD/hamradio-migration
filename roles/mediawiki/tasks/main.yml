@@ -1,0 +1,29 @@
+---
+- name: Preflight - staged legacy data exists on controller
+  ansible.builtin.stat:
+    path: "{{ migration_data_dir }}/{{ item }}"
+  loop:
+    - "{{ mw_db_name }}.sql.gz"
+    - files/public_html/w/LocalSettings.php
+    - files/public_html/index.html
+  register: _pre
+  delegate_to: localhost
+  become: false
+
+- name: Fail if legacy_extract has not run
+  ansible.builtin.assert:
+    that: "{{ _pre.results | map(attribute='stat.exists') | list | min }}"
+    fail_msg: "Run playbooks/20-migrate.yml with the legacy_extract tag first (missing staged data)."
+
+- name: Read wiki DB password from legacy LocalSettings (stays in memory)
+  ansible.builtin.set_fact:
+    mw_db_password: >-
+      {{ lookup('ansible.builtin.file', migration_data_dir ~ '/files/public_html/w/LocalSettings.php')
+      | regex_search('\$wgDBpassword\s*=\s*["\x27]([^"\x27]*)["\x27]', '\1') | first }}
+  no_log: true
+
+- name: Database (local MariaDB, socket only)
+  ansible.builtin.include_tasks: database.yml
+
+- name: Application tier
+  ansible.builtin.include_tasks: application.yml

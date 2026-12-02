@@ -1,0 +1,28 @@
+---
+# ----- Identity of the site being migrated (discovered by scan 2026-12-02) -----
+site_domain: hamradio.lt
+site_aliases: [www.hamradio.lt]
+# Permanent second name for the same site on the new host. DNS already points at wj2k-new,
+# so it works before cutover and keeps working after it.
+site_migration_host: new.hamradio.lt
+# Every name the vhost / HAProxy answers to
+site_hosts: "{{ [site_domain] + site_aliases + [site_migration_host] }}"
+site_user: rxrs
+site_uid: 1000
+site_home: /home/rxrs
+site_docroot: /home/rxrs/public_html
+legacy_ip: 89.40.4.75
+
+# Controller-side staging area for data pulled from legacy (gitignored, 0700)
+migration_data_dir: "{{ ansible_config_file | dirname }}/migration_data"
+
+# ----- Target software versions ("latest" as of 2026-12) -----
+mariadb_version: "12.3"        # current MariaDB LTS (GA 2026-05, EOL 2029-06)
+php_version: "8.4"             # Remi module stream; MW 1.47 supports 8.3–8.5
+mediawiki_version: "1.47.0"    # current MW LTS (EOL 2029-11)
+mediawiki_branch: "REL1_47"
+
+# ----- Database -----
+mw_db_name: wiki
+mw_db_user: wiki
+mw_db_host: localhost          # DB is localhost-only (socket)

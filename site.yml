@@ -1,0 +1,4 @@
+---
+- import_playbook: playbooks/10-platform.yml
+- import_playbook: playbooks/20-migrate.yml
+- import_playbook: playbooks/30-verify.yml

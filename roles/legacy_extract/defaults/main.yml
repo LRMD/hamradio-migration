@@ -1,0 +1,8 @@
+---
+legacy_ssh: "{{ hostvars['rxrs-legacy'].ansible_user }}@{{ hostvars['rxrs-legacy'].ansible_host }}"
+legacy_ssh_opts: "-o BatchMode=yes -o ConnectTimeout=15"
+# Excluded from the file pull: legacy DB dumps exposed in webroot, MW caches
+legacy_rsync_excludes:
+  - "/w/*.sql.gz"
+  - "/w/cache/*"
+  - "/w/images/tmp/*"

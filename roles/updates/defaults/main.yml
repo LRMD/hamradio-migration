@@ -1,0 +1,10 @@
+---
+# Never touched by dnf (manual or unattended). The Virtuozzo AlmaLinux 9 template ships
+# network-scripts (deprecated) and its initscripts updates are known to break container networking.
+dnf_exclude_packages: [initscripts, network-scripts]
+
+# Unattended upgrades (dnf-automatic)
+dnf_automatic_upgrade_type: security   # "security" or "default" (= all updates)
+dnf_automatic_reboot: never            # never | when-changed | when-needed. Container reboots are unreliable here.
+dnf_automatic_random_sleep: 3600
+dnf_automatic_on_calendar: "*-*-* 04:30"

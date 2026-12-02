@@ -1,0 +1,4 @@
+# Managed by Ansible: Host header -> backend
+{% for h, b in haproxy_routes.items() %}
+{{ h }} {{ b }}
+{% endfor %}

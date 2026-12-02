@@ -1,0 +1,50 @@
+---
+mw_build_root: /opt/mw-build
+mw_tarball_url: "https://releases.wikimedia.org/mediawiki/{{ mediawiki_version | regex_replace('^(\\d+\\.\\d+).*$', '\\1') }}/mediawiki-{{ mediawiki_version }}.tar.gz"
+mw_dir: "{{ site_docroot }}/w"
+mw_php: "/usr/bin/php"
+
+# Set true (-e mw_reimport=true) for the final delta sync at cutover: drops & re-imports DB.
+mw_reimport: false
+
+# Extensions/skins actually loaded in legacy LocalSettings.php. Anything not shipped in the
+# release tarball is fetched from `mw_extra_sources` (REL branch matching the core version).
+mw_loaded_extensions:
+  - AbuseFilter
+  - CategoryTree
+  - MultimediaViewer
+  - PageImages
+  - SecureLinkFixer
+  - VisualEditor
+  - WikiEditor
+  - AutoCreateCategoryPages
+  - SimpleBatchUpload
+  - ParserFunctions
+  - DataTransfer
+  - Disambiguator
+  - TemplateStyles
+  - Cite
+  - Nuke
+mw_loaded_skins: [MinervaNeue, MonoBook, Timeless, Vector]
+
+mw_gerrit: https://gerrit.wikimedia.org/r/mediawiki
+mw_extra_sources:
+  # name: {repo, version}  (version = git branch/tag)
+  AutoCreateCategoryPages: {repo: "{{ mw_gerrit }}/extensions/AutoCreateCategoryPages", version: "{{ mediawiki_branch }}"}
+  DataTransfer:            {repo: "{{ mw_gerrit }}/extensions/DataTransfer",            version: "{{ mediawiki_branch }}"}
+  Disambiguator:           {repo: "{{ mw_gerrit }}/extensions/Disambiguator",           version: "{{ mediawiki_branch }}"}
+  TemplateStyles:          {repo: "{{ mw_gerrit }}/extensions/TemplateStyles",          version: "{{ mediawiki_branch }}"}
+  # Third-party (ProfessionalWiki), no REL branches: pinned to a release tag (4.0.1 requires MW >= 1.43)
+  SimpleBatchUpload:       {repo: "https://github.com/ProfessionalWiki/SimpleBatchUpload", version: "4.0.1"}
+  MinervaNeue:             {repo: "{{ mw_gerrit }}/skins/MinervaNeue", version: "{{ mediawiki_branch }}", skin: true}
+
+# Site-specific files inside the MW tree that are not part of any release
+# (found by checksum-diffing legacy w/ against pristine 1.40.1).
+mw_carry_over_files:
+  - resources/assets/hrl.png
+
+mw_use_imagemagick: true
+
+# Host names MediaWiki builds its own links for. www.hamradio.lt is left out on purpose:
+# legacy gave it links to hamradio.lt (fixed $wgServer), and that behaviour is kept.
+mw_server_hosts: ["{{ site_domain }}", "{{ site_migration_host }}"]

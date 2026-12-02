@@ -1,0 +1,114 @@
+---
+- name: Remi repo
+  ansible.builtin.dnf:
+    name: "https://rpms.remirepo.net/enterprise/remi-release-9.rpm"
+    state: present
+    disable_gpg_check: true   # bootstrap package; repo itself is gpg-checked
+
+- name: PHP module stream remi-{{ php_version }}
+  ansible.builtin.shell: |
+    dnf -y module reset php
+    dnf -y module enable php:remi-{{ php_version }}
+  args:
+    creates: "/etc/dnf/modules.d/.php-remi-{{ php_version }}"
+  register: _mod
+
+- name: Marker for module stream
+  ansible.builtin.file:
+    path: "/etc/dnf/modules.d/.php-remi-{{ php_version }}"
+    state: touch
+    mode: "0644"
+  when: _mod is changed
+
+- name: Web + PHP packages
+  ansible.builtin.dnf:
+    name:
+      - httpd
+      - php-fpm
+      - php-cli
+      - php-mysqlnd
+      - php-gd
+      - php-intl
+      - php-mbstring
+      - php-xml
+      - php-process
+      - php-sodium
+      - php-pecl-apcu
+      - php-pecl-zip
+      - php-opcache
+      - php-bcmath
+      - ImageMagick       # better thumbnails than GD; also needed for PDFs
+    state: present
+
+- name: PHP-FPM pool for site user
+  ansible.builtin.template:
+    src: php-fpm-pool.conf.j2
+    dest: /etc/php-fpm.d/{{ site_user }}.conf
+    mode: "0644"
+  notify: Restart php-fpm
+
+- name: Disable default www pool
+  ansible.builtin.copy:
+    dest: /etc/php-fpm.d/www.conf
+    content: "; disabled by ansible - site runs in its own pool\n"
+    mode: "0644"
+  notify: Restart php-fpm
+
+- name: mod_ssl must not be present (TLS terminates in HAProxy; ssl.conf would grab :443)
+  ansible.builtin.dnf: {name: mod_ssl, state: absent}
+
+- name: Apache listens on loopback only, behind HAProxy
+  ansible.builtin.lineinfile:
+    path: /etc/httpd/conf/httpd.conf
+    regexp: '^Listen\s'
+    line: "Listen 127.0.0.1:{{ apache_http_port }}"
+  notify: Restart httpd
+
+- name: Second loopback port for traffic that arrived over HTTPS
+  ansible.builtin.copy:
+    dest: /etc/httpd/conf.d/00-listen.conf
+    content: |
+      # Managed by Ansible
+      Listen 127.0.0.1:{{ apache_https_port }}
+    mode: "0644"
+  notify: Restart httpd
+
+- name: Hide default welcome/autoindex
+  ansible.builtin.copy:
+    dest: "/etc/httpd/conf.d/{{ item }}"
+    content: "# disabled by ansible\n"
+    mode: "0644"
+  loop: [welcome.conf, autoindex.conf]
+  notify: Reload httpd
+
+- name: Vhost common body
+  ansible.builtin.template:
+    src: vhost.common.j2
+    dest: /etc/httpd/conf.d/{{ site_domain }}.common.inc
+    mode: "0644"
+  notify: Reload httpd
+
+- name: Vhost
+  ansible.builtin.template:
+    src: vhost.conf.j2
+    dest: /etc/httpd/conf.d/{{ site_domain }}.conf
+    mode: "0644"
+    validate: "/usr/sbin/httpd -t -f /etc/httpd/conf/httpd.conf -C 'Include %s'"
+  notify: Reload httpd
+
+- name: SELinux booleans
+  ansible.posix.seboolean:
+    name: "{{ item }}"
+    state: true
+    persistent: true
+  loop:
+    - httpd_can_network_connect     # MW -> external SMTP (anakonda.serveriai.lt:587)
+    - httpd_enable_homedirs
+  when: ansible_facts['selinux'].status == "enabled"
+
+- name: Services
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: [php-fpm, httpd]

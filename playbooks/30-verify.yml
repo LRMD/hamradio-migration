@@ -1,0 +1,7 @@
+---
+# Verification + smoke tests. Compares legacy vs new (DB metrics, every page's latest
+# revision sha1, every upload/static file sha1, siteinfo stats, HTTP status/redirects for
+# all .htaccess redirects + sampled pages, render similarity, security regressions).
+- name: Verify new host against legacy baseline
+  hosts: target
+  roles: [verify]

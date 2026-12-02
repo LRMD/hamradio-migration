@@ -1,0 +1,18 @@
+# Pulled from the legacy host: contains DB dump, LocalSettings secrets, TLS private key
+migration_data/
+collections/
+rxrs_backup/
+*.retry
+
+# Python bytecode (e.g. from running/compiling roles/verify/files/compare.py)
+__pycache__/
+*.pyc
+
+# Ansible vault passwords and local/editor leftovers
+.vault_pass*
+*.vault-pass
+.ansible/
+*.log
+*.swp
+.idea/
+.vscode/

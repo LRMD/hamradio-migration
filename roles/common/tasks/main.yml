@@ -1,0 +1,133 @@
+---
+- name: Assert target is AlmaLinux 9
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == "AlmaLinux"
+      - ansible_facts['distribution_major_version'] == "9"
+    fail_msg: "Target must be AlmaLinux 9 (got {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }})"
+
+- name: Detect container (OpenVZ/LXC have no clock, kernel modules or SELinux of their own)
+  ansible.builtin.set_fact:
+    is_container: "{{ ansible_facts['virtualization_role'] == 'guest' and ansible_facts['virtualization_type'] in ['openvz', 'lxc', 'container', 'virtuozzo'] }}"
+
+- name: Set hostname (skipped when left to the OpenVZ panel)
+  ansible.builtin.hostname:
+    name: "{{ target_hostname }}"
+  when: target_hostname | length > 0
+
+- name: Set timezone (symlink; timedatectl is unreliable inside OpenVZ)
+  ansible.builtin.file:
+    src: "/usr/share/zoneinfo/{{ target_timezone }}"
+    dest: /etc/localtime
+    state: link
+    force: true
+
+- name: Enable CRB and install EPEL
+  ansible.builtin.shell: |
+    dnf config-manager --set-enabled crb
+    rpm -q epel-release || dnf -y install epel-release
+  register: _crb
+  changed_when: "'Installed' in _crb.stdout or 'Complete!' in _crb.stdout"
+
+- name: dnf exclusions + unattended upgrades (before any package operation)
+  ansible.builtin.include_role:
+    name: updates
+
+- name: Full OS update (excluded packages stay untouched)
+  ansible.builtin.dnf:
+    name: "*"
+    state: latest
+    update_cache: true
+    exclude: "{{ dnf_exclude_packages }}"
+
+- name: Base packages
+  ansible.builtin.dnf:
+    name:
+      - chrony
+      - firewalld
+      - fail2ban
+      - rsync
+      - tar
+      - git
+      - diffutils
+      - curl
+      - jq
+      - python3-libselinux
+      - policycoreutils-python-utils
+    state: present
+
+- name: chronyd (VMs only; containers inherit the host clock)
+  ansible.builtin.systemd:
+    name: chronyd
+    enabled: "{{ not is_container }}"
+    state: "{{ 'stopped' if is_container else 'started' }}"
+
+- name: firewalld
+  ansible.builtin.systemd:
+    name: firewalld
+    enabled: true
+    state: started
+  when: firewall_enabled
+
+- name: Firewall services
+  ansible.posix.firewalld:
+    service: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ firewall_services }}"
+  when: firewall_enabled
+
+- name: Firewall - drop services the template opens but this host does not run
+  ansible.posix.firewalld:
+    service: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: disabled
+  loop: "{{ firewall_remove_services }}"
+  when: firewall_enabled
+
+- name: fail2ban jails (sshd)
+  ansible.builtin.copy:
+    dest: /etc/fail2ban/jail.d/local.conf
+    content: |
+      [DEFAULT]
+      banaction = firewallcmd-rich-rules
+      backend = systemd
+      [sshd]
+      enabled = true
+    mode: "0644"
+  when: firewall_enabled
+  notify: Restart fail2ban
+
+- name: fail2ban running
+  ansible.builtin.systemd:
+    name: fail2ban
+    enabled: true
+    state: started
+  when: firewall_enabled
+
+- name: Site unix user (same UID as legacy so file ownership maps 1:1)
+  ansible.builtin.user:
+    name: "{{ site_user }}"
+    uid: "{{ site_uid }}"
+    home: "{{ site_home }}"
+    shell: /bin/bash
+    create_home: true
+
+- name: Home dir permissions (apache must traverse)
+  ansible.builtin.file:
+    path: "{{ site_home }}"
+    mode: "0711"
+
+# ---- Scope guard: this host is web + DB only. DNS is external (ns*.serveriai.lt), mail
+# goes out via authenticated SMTP to anakonda.serveriai.lt:587, panels are not used.
+- name: Package facts
+  ansible.builtin.package_facts:
+
+- name: Out-of-scope software must not be present (Virtualmin stack, DNS, mail, FTP)
+  ansible.builtin.assert:
+    that: (ansible_facts.packages.keys() | intersect(excluded_packages)) | length == 0
+    fail_msg: >-
+      Out-of-scope packages installed: {{ ansible_facts.packages.keys() | intersect(excluded_packages) | join(', ') }}.
+      Remove them, or ask the provider for a plain AlmaLinux 9 template without a panel.

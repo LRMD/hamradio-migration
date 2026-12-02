@@ -1,0 +1,6 @@
+---
+# Ensure: initscripts + network-scripts are permanently excluded from dnf (manual and
+# unattended), and unattended upgrades (dnf-automatic) are on. Idempotent; safe to re-run anytime.
+- name: Ensure dnf exclusions and unattended upgrades
+  hosts: target
+  roles: [updates]

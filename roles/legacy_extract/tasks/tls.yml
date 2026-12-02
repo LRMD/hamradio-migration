@@ -1,0 +1,15 @@
+---
+- name: TLS staging dir
+  ansible.builtin.file:
+    path: "{{ migration_data_dir }}/tls"
+    state: directory
+    mode: "0700"
+
+- name: Pull TLS material (for staging only)
+  ansible.builtin.shell: >
+    set -o pipefail;
+    ssh {{ legacy_ssh_opts }} {{ legacy_ssh }} 'cat {{ site_home }}/{{ item }}'
+    > {{ migration_data_dir }}/tls/{{ item }} && chmod 600 {{ migration_data_dir }}/tls/{{ item }}
+  loop: [ssl.cert, ssl.key, ssl.ca]
+  args: {executable: /bin/bash}
+  changed_when: true

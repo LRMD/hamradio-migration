@@ -1,0 +1,17 @@
+---
+# TIER 2 - application + data: extract from legacy (read-only), deploy MediaWiki
+# {{ mediawiki_version }}, import DB + files, run schema upgrade.
+#
+# Rehearsal:   ansible-playbook playbooks/20-migrate.yml
+# Final sync:  ansible-playbook playbooks/20-migrate.yml -e mw_reimport=true
+#              (freeze edits on legacy first - see README "Cutover")
+- name: Extract from legacy (controller-side, read-only on legacy)
+  hosts: localhost
+  gather_facts: false
+  tags: [legacy_extract]
+  roles: [legacy_extract]
+
+- name: Deploy MediaWiki and import data
+  hosts: target
+  tags: [deploy]
+  roles: [mediawiki]

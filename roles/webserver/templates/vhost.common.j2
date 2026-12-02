@@ -1,0 +1,40 @@
+# Managed by Ansible - shared vhost body
+ErrorLog /var/log/httpd/{{ site_domain }}_error_log
+LogFormat "%a %l %u %t \"%r\" %>s %b \"%{Referer}i\" \"%{User-Agent}i\"" combined_realip
+SetEnvIf User-Agent "^haproxy-healthcheck$" dontlog
+CustomLog /var/log/httpd/{{ site_domain }}_access_log combined_realip env=!dontlog
+DirectoryIndex index.html index.htm index.php
+
+<Directory {{ site_docroot }}>
+    Options -Indexes +SymLinksIfOwnerMatch
+    AllowOverride All
+    Require all granted
+</Directory>
+
+<FilesMatch \.php$>
+    SetHandler "proxy:unix:/run/php-fpm/{{ site_user }}.sock|fcgi://localhost"
+</FilesMatch>
+
+# Never serve dumps/backups (legacy exposed w/*.sql.gz publicly)
+<FilesMatch "\.(sql|sql\.gz|sql\.bz2|bak|old|orig|swp)$">
+    Require all denied
+</FilesMatch>
+
+# MediaWiki hardening
+<Directory {{ site_docroot }}/w/images>
+    <FilesMatch \.php$>
+        SetHandler none
+    </FilesMatch>
+    Options -ExecCGI
+    Header set X-Content-Type-Options nosniff
+</Directory>
+# Repository / packaging metadata shipped with MW core, extensions and skins: never needed by browsers
+<Directory {{ site_docroot }}/w>
+    <FilesMatch "^(composer\.(json|lock)|package(-lock)?\.json|Gruntfile\.js|docker-compose\.yml|jsduck\.json|\.phpcs\.xml|phpunit\.xml(\.dist)?|COPYING|CREDITS|FAQ|HISTORY|INSTALL|README(\.md)?|RELEASE-NOTES-.*|SECURITY|UPGRADE|CODE_OF_CONDUCT\.md)$">
+        Require all denied
+    </FilesMatch>
+</Directory>
+<DirectoryMatch "^{{ site_docroot }}/w/(cache|maintenance|tests|vendor|includes|languages|mw-config)/">
+    Require all denied
+</DirectoryMatch>
+

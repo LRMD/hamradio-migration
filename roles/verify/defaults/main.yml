@@ -1,0 +1,6 @@
+---
+verify_target_ip: "{{ hostvars[groups['target'][0]].ansible_host }}"
+verify_sample_pages: 50
+verify_similarity: 0.90
+# Set to an address to also send a real test mail through MediaWiki's own mailer.
+verify_send_test_email_to: ""

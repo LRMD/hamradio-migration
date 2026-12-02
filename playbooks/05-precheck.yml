@@ -1,0 +1,106 @@
+---
+# READ-ONLY pre-flight checks of the target host. Changes nothing.
+# Optional reboot test (writes nothing, but restarts the box):  --tags reboot_test -e precheck_reboot=true
+- name: Target pre-checks
+  hosts: target
+  gather_facts: true
+  vars:
+    precheck_reboot: false
+    precheck_min_mem_mb: 1800
+    precheck_min_free_gb: 10
+    precheck_outbound:
+      - anakonda.serveriai.lt:587      # wiki mail (authenticated SMTP, STARTTLS)
+      - releases.wikimedia.org:443
+      - gerrit.wikimedia.org:443
+      - github.com:443
+      - rpm.mariadb.org:443
+      - rpms.remirepo.net:443
+      - acme-v02.api.letsencrypt.org:443
+  tasks:
+    - name: Platform facts
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == "AlmaLinux"
+          - ansible_facts['distribution_major_version'] == "9"
+          - ansible_facts['kernel'] is version('5.14', '>=')     # OpenVZ 7 nodes run 3.10 -> unsupported for EL9
+          - ansible_facts['memtotal_mb'] >= precheck_min_mem_mb
+          - (ansible_facts['mounts'] | selectattr('mount', 'eq', '/') | first).size_available > precheck_min_free_gb * 1024**3
+        success_msg: >-
+          {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}, kernel {{ ansible_facts['kernel'] }},
+          virt={{ ansible_facts['virtualization_type'] }}, mem={{ ansible_facts['memtotal_mb'] }}MB, vcpu={{ ansible_facts['processor_vcpus'] }}
+
+    - name: systemd state
+      ansible.builtin.command: systemctl is-system-running
+      register: _sys
+      changed_when: false
+      failed_when: _sys.stdout not in ['running']
+
+    - name: RPM database integrity
+      ansible.builtin.command: rpmdb --verifydb
+      changed_when: false
+
+    - name: dnf dependency / duplicate / obsolete check
+      ansible.builtin.command: dnf -q check
+      changed_when: false
+
+    - name: Duplicate package instances
+      ansible.builtin.shell: rpm -qa --qf '%{NAME}.%{ARCH}\n' | grep -v '^gpg-pubkey' | sort | uniq -d
+      register: _dupes
+      changed_when: false
+      failed_when: _dupes.stdout | length > 0
+
+    - name: Files differing from their RPMs (informational)
+      ansible.builtin.shell: rpm -Va --nomtime 2>/dev/null | grep -vE '^\.{8,} +c ' || true
+      register: _rpmva
+      changed_when: false
+
+    - name: Show RPM verify drift
+      ansible.builtin.debug: {var: _rpmva.stdout_lines}
+
+    - name: Package facts
+      ansible.builtin.package_facts:
+
+    - name: No out-of-scope software (panel, DNS, mail, FTP)
+      ansible.builtin.assert:
+        that: (ansible_facts.packages.keys() | intersect(excluded_packages)) | length == 0
+        fail_msg: "Present: {{ ansible_facts.packages.keys() | intersect(excluded_packages) | join(', ') }}"
+      vars:
+        excluded_packages: "{{ (lookup('ansible.builtin.file', playbook_dir ~ '/../roles/common/defaults/main.yml') | from_yaml).excluded_packages }}"
+
+    - name: Ports 80/443 free for HAProxy
+      ansible.builtin.shell: ss -Htln '( sport = :80 or sport = :443 )' | grep -v haproxy || true
+      register: _ports
+      changed_when: false
+      failed_when: _ports.stdout | length > 0
+
+    - name: Outbound connectivity
+      ansible.builtin.wait_for:
+        host: "{{ item.split(':')[0] }}"
+        port: "{{ item.split(':')[1] | int }}"
+        timeout: 8
+      loop: "{{ precheck_outbound }}"
+
+    - name: Reboot test
+      when: precheck_reboot | bool
+      tags: [reboot_test]
+      block:
+        # OpenVZ: /proc/sys/kernel/random/boot_id belongs to the HOST kernel and does not change
+        # when the container restarts, so use the container's own start time instead.
+        - name: Container start time before
+          ansible.builtin.command: uptime -s
+          register: _b0
+          changed_when: false
+        - name: Reboot
+          ansible.builtin.reboot:
+            boot_time_command: uptime -s
+            reboot_timeout: 1800
+            test_command: systemctl is-system-running --wait
+        - name: Container start time after
+          ansible.builtin.command: uptime -s
+          register: _b1
+          changed_when: false
+        - name: Really rebooted, nothing failed
+          ansible.builtin.command: systemctl --failed --no-legend --plain
+          register: _failed
+          changed_when: false
+          failed_when: (_b0.stdout == _b1.stdout) or (_failed.stdout | length > 0)

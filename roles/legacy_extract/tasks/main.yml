@@ -1,0 +1,48 @@
+---
+# READ-ONLY CONTRACT: every command below runs on the controller and talks to the
+# legacy host over ssh. Remote side only executes read operations (cat/find/sha1sum,
+# mysqldump --single-transaction, SELECT, rsync in *sender* mode). Nothing is written
+# on the legacy host; the MariaDB root password never leaves it (read from Webmin's
+# config into MYSQL_PWD in the remote shell).
+
+- name: Staging dirs
+  ansible.builtin.file:
+    path: "{{ migration_data_dir }}/{{ item }}"
+    state: directory
+    mode: "0700"
+  loop: ["", files, tls, baseline]
+
+- name: Pull public_html (rsync, legacy is sender only)
+  ansible.builtin.command: >
+    rsync -a --delete --numeric-ids
+    {% for e in legacy_rsync_excludes %}--exclude={{ e | quote }} {% endfor %}
+    -e "ssh {{ legacy_ssh_opts }}"
+    {{ legacy_ssh }}:{{ site_docroot }}/ {{ migration_data_dir }}/files/public_html/
+  register: _rsync
+  changed_when: true
+
+- name: Pull TLS material (for staging only)
+  ansible.builtin.include_tasks: tls.yml
+
+- name: Stream DB dump (consistent InnoDB snapshot, binary charset as MW recommends)
+  ansible.builtin.shell: >
+    set -o pipefail;
+    ssh {{ legacy_ssh_opts }} {{ legacy_ssh }}
+    'export MYSQL_PWD="$(sed -n "s/^pass=//p" /etc/webmin/mysql/config)";
+    mysqldump -uroot --single-transaction --quick --skip-lock-tables
+    --default-character-set=binary --hex-blob --routines --triggers --events
+    {{ mw_db_name }} | gzip -1'
+    > {{ migration_data_dir }}/{{ mw_db_name }}.sql.gz.part
+    && gzip -t {{ migration_data_dir }}/{{ mw_db_name }}.sql.gz.part
+    && chmod 600 {{ migration_data_dir }}/{{ mw_db_name }}.sql.gz.part
+    && mv {{ migration_data_dir }}/{{ mw_db_name }}.sql.gz.part {{ migration_data_dir }}/{{ mw_db_name }}.sql.gz
+  args:
+    executable: /bin/bash
+  changed_when: true
+
+- name: Dump completeness marker present
+  ansible.builtin.shell: "zcat {{ migration_data_dir }}/{{ mw_db_name }}.sql.gz | tail -1 | grep -q 'Dump completed'"
+  changed_when: false
+
+- name: Baseline collection (read-only) from legacy
+  ansible.builtin.include_tasks: baseline.yml

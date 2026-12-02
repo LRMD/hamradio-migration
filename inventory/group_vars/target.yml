@@ -1,0 +1,27 @@
+---
+target_timezone: Europe/Vilnius
+target_hostname: ""          # empty = keep what the OpenVZ panel set
+
+php_settings:
+  memory_limit: 256M           # legacy: 128M (below MW 1.47 recommendation)
+  upload_max_filesize: 2M      # legacy value kept
+  post_max_size: 8M
+  max_execution_time: 30
+
+firewall_services: [ssh, http, https]
+
+# TLS terminates in HAProxy. During staging it serves the legacy Let's Encrypt cert (valid to
+# 2027-02-20) so smoke tests via --resolve verify cleanly. After DNS cutover set certbot_issue: true
+# (certbot --standalone on 127.0.0.1:8888, HAProxy forwards /.well-known/acme-challenge/).
+certbot_issue: false
+certbot_email: ""              # required when certbot_issue is true
+
+# Apache listens on loopback only, behind HAProxy (roles/haproxy). Two ports so Apache's own
+# self-referencing redirects keep the client's scheme (http->8080, https->8443) like legacy.
+apache_http_port: 8080
+apache_https_port: 8443
+
+# Never upgraded by dnf or dnf-automatic (Virtuozzo template network stack). See roles/updates.
+dnf_exclude_packages: [initscripts, network-scripts]
+dnf_automatic_upgrade_type: security   # security | default (all updates)
+dnf_automatic_reboot: never

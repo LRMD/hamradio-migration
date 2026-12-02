@@ -1,0 +1,39 @@
+---
+- name: Wiki DB user (scoped to wiki.* - legacy had global *.* grants)
+  ansible.mariadb.mariadb_user:
+    name: "{{ mw_db_user }}"
+    host: localhost
+    password: "{{ mw_db_password }}"
+    priv: "{{ mw_db_name }}.*:SELECT,INSERT,UPDATE,DELETE,CREATE,DROP,INDEX,ALTER,CREATE TEMPORARY TABLES,LOCK TABLES"
+    state: present
+    login_unix_socket: /var/lib/mysql/mysql.sock
+  no_log: true
+
+- name: Import staging dir
+  ansible.builtin.file: {path: /root/migration, state: directory, mode: "0700"}
+
+- name: Ship dump
+  ansible.builtin.copy:
+    src: "{{ migration_data_dir }}/{{ mw_db_name }}.sql.gz"
+    dest: /root/migration/{{ mw_db_name }}.sql.gz
+    mode: "0600"
+  register: _dump
+
+- name: Has DB been imported already?
+  ansible.builtin.command: >
+    mariadb -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='{{ mw_db_name }}'"
+  register: _tables
+  changed_when: false
+
+- name: Drop & recreate DB for re-import
+  ansible.builtin.shell: |
+    mariadb -e "DROP DATABASE IF EXISTS \`{{ mw_db_name }}\`; CREATE DATABASE \`{{ mw_db_name }}\` CHARACTER SET utf8mb3 COLLATE utf8mb3_lithuanian_ci;"
+  when: mw_reimport | bool and (_tables.stdout | int) > 0
+
+- name: Import dump (binary charset, as dumped)
+  ansible.builtin.shell: >
+    set -o pipefail;
+    zcat /root/migration/{{ mw_db_name }}.sql.gz | mariadb --default-character-set=binary {{ mw_db_name }}
+  args: {executable: /bin/bash}
+  when: (_tables.stdout | int) == 0 or mw_reimport | bool
+  register: mw_db_imported

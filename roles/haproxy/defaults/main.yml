@@ -1,0 +1,39 @@
+---
+# HAProxy is the "system router": it owns :80/:443, terminates TLS and routes by Host header.
+# Today everything goes to Apache on loopback; later, podman containers publish on 127.0.0.1:<port>
+# and get an entry in haproxy_backends + haproxy_routes. No other change needed.
+haproxy_cert_dir: /etc/haproxy/certs
+haproxy_map: /etc/haproxy/maps/hosts.map
+haproxy_default_backend: be_apache
+haproxy_acme_port: 8888          # certbot --standalone listens here, HAProxy forwards /.well-known/acme-challenge/
+
+haproxy_routes: "{{ dict(site_hosts | zip(['be_apache'] * (site_hosts | length))) }}"   # host -> backend
+
+# Hosts that get `X-Robots-Tag: noindex` so search engines don't index the same site twice.
+haproxy_noindex_hosts: ["{{ site_migration_host }}"]
+
+# Let's Encrypt certificates (one HAProxy pem each; SNI picks the right one).
+#   issue: when to request it. new.hamradio.lt already resolves here, so it can be issued now;
+#   hamradio.lt + www only after the DNS cutover (certbot_issue=true).
+certbot_certs:
+  - name: "{{ site_migration_host }}"
+    domains: ["{{ site_migration_host }}"]
+    issue: true
+  - name: "{{ site_domain }}"
+    domains: "{{ [site_domain] + site_aliases }}"
+    issue: "{{ certbot_issue }}"
+
+haproxy_backends:
+  - name: be_apache
+    servers: [{name: apache, addr: "127.0.0.1:{{ apache_http_port }}"}]
+    check_uri: /robots.txt
+  - name: be_apache_tls          # used automatically for be_apache routes arriving over HTTPS
+    servers: [{name: apache, addr: "127.0.0.1:{{ apache_https_port }}"}]
+    check_uri: /robots.txt
+  # Example for later:
+  # - name: be_someapp
+  #   servers: [{name: podman1, addr: "127.0.0.1:9001"}]
+  #   check_uri: /health
+
+# AlmaLinux 9 AppStream HAProxy 2.8 is built with PROMEX (verified 2026-12-02); loopback only
+haproxy_prometheus: true

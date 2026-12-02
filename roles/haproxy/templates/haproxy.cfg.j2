@@ -1,0 +1,72 @@
+# Managed by Ansible - edge router
+global
+    log /dev/log local0 info
+    maxconn 4096
+    user haproxy
+    group haproxy
+    daemon
+    stats socket /var/lib/haproxy/stats mode 660 level admin
+    ssl-default-bind-options ssl-min-ver TLSv1.2 no-tls-tickets
+    ssl-default-bind-ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305
+    ssl-default-bind-ciphersuites TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+
+defaults
+    mode http
+    log global
+    option httplog
+    option dontlognull
+    option forwardfor
+    option http-server-close
+    timeout connect 5s
+    timeout client  60s
+    timeout server  120s
+    timeout http-request 15s
+    timeout http-keep-alive 10s
+
+frontend fe_http
+    bind :::80 v4v6
+    http-request set-header X-Forwarded-Proto http
+    http-request set-var(txn.host) req.hdr(host),field(1,:),lower
+    http-request del-header X-Forwarded-For
+    http-request set-var(txn.be) req.hdr(host),field(1,:),lower,map({{ haproxy_map }},{{ haproxy_default_backend }})
+{% if haproxy_noindex_hosts | length > 0 %}
+    http-response set-header X-Robots-Tag "noindex, nofollow" if { var(txn.host) -m str {{ haproxy_noindex_hosts | join(' ') }} }
+{% endif %}
+    use_backend be_acme if { path_beg /.well-known/acme-challenge/ }
+    use_backend %[var(txn.be)]
+
+frontend fe_https
+    bind :::443 v4v6 ssl crt {{ haproxy_cert_dir }}/ alpn h2,http/1.1
+    http-request set-header X-Forwarded-Proto https
+    http-request set-var(txn.host) req.hdr(host),field(1,:),lower
+    http-request del-header X-Forwarded-For
+    http-request set-var(txn.be) req.hdr(host),field(1,:),lower,map({{ haproxy_map }},{{ haproxy_default_backend }})
+{% if haproxy_noindex_hosts | length > 0 %}
+    http-response set-header X-Robots-Tag "noindex, nofollow" if { var(txn.host) -m str {{ haproxy_noindex_hosts | join(' ') }} }
+{% endif %}
+    use_backend be_apache_tls if { var(txn.be) -m str be_apache }
+    use_backend %[var(txn.be)]
+
+backend be_acme
+    server certbot 127.0.0.1:{{ haproxy_acme_port }}
+
+{% for b in haproxy_backends %}
+backend {{ b.name }}
+{% if b.check_uri is defined %}
+    option httpchk
+    http-check send meth GET uri {{ b.check_uri }} hdr Host {{ site_domain }} hdr User-Agent haproxy-healthcheck
+    # "backend answers" = up. A missing/forbidden file must not take the whole site down (only 5xx/timeouts do).
+    http-check expect status {{ b.check_expect | default('200-499') }}
+{% endif %}
+{% for s in b.servers %}
+    server {{ s.name }} {{ s.addr }} check inter 5s
+{% endfor %}
+
+{% endfor %}
+listen stats
+    bind 127.0.0.1:8404
+    stats enable
+    stats uri /
+{% if haproxy_prometheus %}
+    http-request use-service prometheus-exporter if { path /metrics }
+{% endif %}

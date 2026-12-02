@@ -1,0 +1,38 @@
+---
+# Collect the same metrics that verify/ collects on the new host, into baseline/legacy_*.
+- name: Legacy DB metrics (SELECT only)
+  ansible.builtin.shell: >
+    set -o pipefail;
+    ssh {{ legacy_ssh_opts }} {{ legacy_ssh }}
+    'export MYSQL_PWD="$(sed -n "s/^pass=//p" /etc/webmin/mysql/config)"; mysql -uroot -B -N --force {{ mw_db_name }}'
+    < {{ role_path }}/../verify/files/baseline.sql
+    > {{ migration_data_dir }}/baseline/legacy_db.tsv
+  args: {executable: /bin/bash}
+  changed_when: false
+
+- name: Legacy per-page content fingerprints (latest rev + main-slot content sha1)
+  ansible.builtin.shell: >
+    set -o pipefail;
+    ssh {{ legacy_ssh_opts }} {{ legacy_ssh }}
+    'export MYSQL_PWD="$(sed -n "s/^pass=//p" /etc/webmin/mysql/config)"; mysql -uroot -B -N {{ mw_db_name }}'
+    < {{ role_path }}/../verify/files/pages.sql
+    > {{ migration_data_dir }}/baseline/legacy_pages.tsv
+  args: {executable: /bin/bash}
+  changed_when: false
+
+- name: Legacy file checksums (uploads + static site, excludes MW code)
+  ansible.builtin.shell: >
+    set -o pipefail;
+    ssh {{ legacy_ssh_opts }} {{ legacy_ssh }}
+    'cd {{ site_docroot }} && find . -type f \( -path "./w/images/*" -o ! -path "./w/*" \)
+    ! -path "./w/images/tmp/*" ! -path "./w/images/thumb/*" -print0 | sort -z | xargs -0 sha1sum'
+    > {{ migration_data_dir }}/baseline/legacy_files.sha1
+  args: {executable: /bin/bash}
+  changed_when: false
+
+- name: Legacy MediaWiki siteinfo statistics (public API, pinned to legacy IP)
+  ansible.builtin.shell: >
+    curl -sSf --resolve {{ site_domain }}:443:{{ legacy_ip }}
+    'https://{{ site_domain }}/w/api.php?action=query&meta=siteinfo&siprop=statistics&format=json'
+    > {{ migration_data_dir }}/baseline/legacy_siteinfo.json
+  changed_when: false

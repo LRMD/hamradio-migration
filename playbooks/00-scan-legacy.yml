@@ -1,0 +1,27 @@
+---
+# Re-runnable READ-ONLY inventory of the legacy host. Uses `raw` only (no module
+# upload, no ~/.ansible/tmp on legacy, no facts). Output saved to migration_data/scan.txt
+- name: Scan legacy host (read-only)
+  hosts: legacy
+  gather_facts: false
+  tasks:
+    - name: Inventory
+      ansible.builtin.raw: |
+        cat /etc/redhat-release; uname -r; nproc; free -m; df -hT -x tmpfs -x devtmpfs
+        echo "## services"; systemctl list-units --type=service --state=running --no-legend --no-pager | awk '{print $1}'
+        echo "## listening"; ss -tulpn | awk 'NR>1{print $1,$5}' | sort -u
+        echo "## packages"; rpm -q httpd MariaDB-server php postfix dovecot bind proftpd webmin wbm-virtual-server certbot 2>&1 | grep -v "not installed"
+        echo "## vhosts"; httpd -S 2>&1 | grep -E "^\S|namevhost|port"
+        echo "## databases"; MYSQL_PWD="$(sed -n 's/^pass=//p' /etc/webmin/mysql/config)" mysql -uroot -N -e "SELECT table_schema, ROUND(SUM(data_length+index_length)/1048576,1), COUNT(*), GROUP_CONCAT(DISTINCT engine) FROM information_schema.tables GROUP BY 1"
+        echo "## mediawiki"; grep -h "MW_VERSION'" /home/rxrs/public_html/w/includes/Defines.php; grep -E "^wfLoad" /home/rxrs/public_html/w/LocalSettings.php
+        echo "## sizes"; du -sh /home/rxrs/public_html /home/rxrs/public_html/w/images
+        echo "## cron"; crontab -l 2>/dev/null; ls /etc/cron.d
+      register: scan
+      changed_when: false
+
+    - name: Save scan
+      ansible.builtin.copy:
+        content: "{{ scan.stdout }}"
+        dest: "{{ migration_data_dir }}/scan-{{ lookup('pipe', 'date +%F') }}.txt"
+        mode: "0600"
+      delegate_to: localhost

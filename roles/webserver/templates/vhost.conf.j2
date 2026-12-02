@@ -1,0 +1,30 @@
+# Managed by Ansible - replaces the Virtualmin vhost from the legacy host.
+# Apache sits behind HAProxy (TLS terminated there) and only listens on loopback.
+
+# Client IP from HAProxy's X-Forwarded-For (only trusted from loopback)
+RemoteIPHeader X-Forwarded-For
+RemoteIPInternalProxy 127.0.0.1 ::1
+
+# Requests that came in over plain HTTP
+<VirtualHost 127.0.0.1:{{ apache_http_port }}>
+    ServerName http://{{ site_domain }}
+{% for a in site_hosts | reject('eq', site_domain) %}
+    ServerAlias {{ a }}
+{% endfor %}
+    UseCanonicalName Off
+    DocumentRoot {{ site_docroot }}
+    Include conf.d/{{ site_domain }}.common.inc
+</VirtualHost>
+
+# Requests that came in over HTTPS (decrypted by HAProxy): self-redirects keep https,
+# PHP sees HTTPS=on like it did on the legacy host.
+<VirtualHost 127.0.0.1:{{ apache_https_port }}>
+    ServerName https://{{ site_domain }}
+{% for a in site_hosts | reject('eq', site_domain) %}
+    ServerAlias {{ a }}
+{% endfor %}
+    UseCanonicalName Off
+    DocumentRoot {{ site_docroot }}
+    SetEnv HTTPS on
+    Include conf.d/{{ site_domain }}.common.inc
+</VirtualHost>

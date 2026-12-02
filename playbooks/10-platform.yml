@@ -1,0 +1,29 @@
+---
+# TIER 1 - platform: OS baseline, database (localhost-only), web tier, HAProxy edge router.
+# Touches ONLY the new host.
+- name: Tier 1 - OS baseline
+  hosts: target
+  roles: [common]
+
+- name: Tier 1 - database tier
+  hosts: target
+  roles: [mariadb]
+
+- name: Pull legacy TLS material needed by the web tier (read-only on legacy)
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: TLS files present?
+      ansible.builtin.stat: {path: "{{ migration_data_dir }}/tls/ssl.key"}
+      register: _tls
+    - name: Fetch TLS from legacy
+      ansible.builtin.include_role: {name: legacy_extract, tasks_from: tls}
+      when: not _tls.stat.exists
+
+- name: Tier 1 - web tier
+  hosts: target
+  roles: [webserver]
+
+- name: Tier 1 - edge router (HAProxy on :80/:443 -> Apache now, podman containers later)
+  hosts: target
+  roles: [haproxy]

@@ -1,0 +1,149 @@
+---
+# ---------- service / platform smoke tests on target ----------
+- name: Services active
+  ansible.builtin.command: systemctl is-active {{ item }}
+  # chronyd only on VMs: OpenVZ/LXC containers take the clock from the host (roles/common)
+  loop: >-
+    {{ ['haproxy', 'httpd', 'php-fpm', 'mariadb', 'firewalld', 'fail2ban', 'dnf-automatic.timer']
+       + ([] if ansible_facts['virtualization_type'] in ['openvz', 'lxc', 'container', 'virtuozzo'] else ['chronyd']) }}
+  changed_when: false
+
+- name: Versions
+  ansible.builtin.shell: |
+    echo "os=$(. /etc/os-release; echo $PRETTY_NAME)"
+    echo "php=$(php -r 'echo PHP_VERSION;')"
+    echo "mariadb=$(mariadb -N -e 'SELECT VERSION()')"
+    echo "httpd=$(httpd -v | sed -n 's/^Server version: //p')"
+  register: _versions
+  changed_when: false
+
+- name: Show versions
+  ansible.builtin.debug: {var: _versions.stdout_lines}
+
+- name: Version expectations
+  ansible.builtin.assert:
+    that:
+      - _versions.stdout is search('php=' ~ php_version)
+      - _versions.stdout is search('mariadb=' ~ mariadb_version)
+
+- name: httpd config valid
+  ansible.builtin.command: httpd -t
+  changed_when: false
+
+- name: MediaWiki DB connectivity as app user (via MW itself)
+  ansible.builtin.command: php maintenance/run.php sql --query "SELECT 1"
+  args: {chdir: "{{ site_docroot }}/w"}
+  become: true
+  become_user: "{{ site_user }}"
+  changed_when: false
+
+# ---------- outbound mail: same path as legacy ($wgSMTP -> anakonda.serveriai.lt:587, STARTTLS + AUTH) ----------
+- name: SMTP check script
+  ansible.builtin.copy:
+    src: SmtpCheck.php
+    dest: /usr/local/libexec/rxrs-SmtpCheck.php
+    mode: "0644"
+
+- name: SMTP login with the wiki's own $wgSMTP (EHLO, STARTTLS, AUTH; sends nothing)
+  ansible.builtin.command: php maintenance/run.php /usr/local/libexec/rxrs-SmtpCheck.php
+  args: {chdir: "{{ site_docroot }}/w"}
+  environment: {MW_INSTALL_PATH: "{{ site_docroot }}/w"}
+  become: true
+  become_user: "{{ site_user }}"
+  register: _smtp
+  changed_when: false
+  failed_when: "'SMTP_AUTH_OK' not in _smtp.stdout"
+
+- name: Optional real test mail through MediaWiki's UserMailer
+  ansible.builtin.command: >
+    php maintenance/run.php /usr/local/libexec/rxrs-SmtpCheck.php --to={{ verify_send_test_email_to | quote }}
+  args: {chdir: "{{ site_docroot }}/w"}
+  environment: {MW_INSTALL_PATH: "{{ site_docroot }}/w"}
+  become: true
+  become_user: "{{ site_user }}"
+  register: _mail
+  changed_when: "'MAIL_SENT' in _mail.stdout"
+  failed_when: "'MAIL_SENT' not in _mail.stdout"
+  when: verify_send_test_email_to | length > 0
+
+# ---------- collect the same metrics as legacy_extract/baseline.yml ----------
+- name: New DB metrics
+  ansible.builtin.command: mariadb -B -N --force {{ mw_db_name }}
+  args:
+    stdin: "{{ lookup('ansible.builtin.file', 'baseline.sql') }}"
+  register: _newdb
+  changed_when: false
+
+- name: New page fingerprints (same SQL as legacy)
+  ansible.builtin.command: mariadb -B -N {{ mw_db_name }}
+  args:
+    stdin: "{{ lookup('ansible.builtin.file', 'pages.sql') }}"
+  register: _newpages
+  changed_when: false
+
+- name: New file checksums
+  ansible.builtin.shell: >
+    set -o pipefail;
+    cd {{ site_docroot }} && find . -type f \( -path "./w/images/*" -o ! -path "./w/*" \)
+    ! -path "./w/images/tmp/*" ! -path "./w/images/thumb/*" -print0 | sort -z | xargs -0 sha1sum
+  args: {executable: /bin/bash}
+  register: _newfiles
+  changed_when: false
+
+- name: Save target metrics on controller
+  ansible.builtin.copy:
+    content: "{{ item.c }}\n"
+    dest: "{{ migration_data_dir }}/baseline/{{ item.f }}"
+    mode: "0600"
+  loop:
+    - {f: new_db.tsv, c: "{{ _newdb.stdout }}"}
+    - {f: new_pages.tsv, c: "{{ _newpages.stdout }}"}
+    - {f: new_files.sha1, c: "{{ _newfiles.stdout }}"}
+  loop_control: {label: "{{ item.f }}"}
+  delegate_to: localhost
+  become: false
+
+- name: New siteinfo (pinned to new IP)
+  ansible.builtin.shell: >
+    curl -sSf --resolve {{ site_domain }}:443:{{ verify_target_ip }}
+    'https://{{ site_domain }}/w/api.php?action=query&meta=siteinfo&siprop=statistics&format=json'
+    > {{ migration_data_dir }}/baseline/new_siteinfo.json
+  delegate_to: localhost
+  become: false
+  changed_when: false
+
+# ---------- diff + HTTP smoke tests (both hosts, pinned by IP) ----------
+- name: Compare legacy vs new
+  ansible.builtin.command: >
+    python3 -I {{ role_path }}/files/compare.py
+    --data {{ migration_data_dir }}
+    --domain {{ site_domain }}
+    --legacy-ip {{ legacy_ip }}
+    --new-ip {{ verify_target_ip }}
+    --mw-version {{ mediawiki_version }}
+    --sample {{ verify_sample_pages }}
+    --similarity {{ verify_similarity }}
+    --alt-domain {{ site_migration_host }}
+  register: _cmp
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  failed_when: false
+
+- name: Report
+  ansible.builtin.debug:
+    msg: "{{ _cmp.stdout_lines }}"
+
+- name: Fresh PHP errors on target after smoke tests
+  ansible.builtin.shell: >
+    tail -n 200 /var/log/php-fpm/{{ site_user }}-error.log 2>/dev/null | grep -E "PHP (Fatal|Parse)" || true
+  register: _phperr
+  changed_when: false
+
+- name: Gate
+  ansible.builtin.assert:
+    that:
+      - _cmp.rc == 0
+      - _phperr.stdout | length == 0
+    fail_msg: "Differences found; see {{ migration_data_dir }}/baseline/report.md"
+    success_msg: "No blocking differences. Report: {{ migration_data_dir }}/baseline/report.md"

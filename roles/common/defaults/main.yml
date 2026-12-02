@@ -1,0 +1,17 @@
+---
+firewall_enabled: true      # set false if the OpenVZ node does not give the container netfilter
+firewall_remove_services: [cockpit, dhcpv6-client]   # AlmaLinux default-zone extras; nothing listens for them
+excluded_packages:
+  - webmin
+  - usermin
+  - wbm-virtual-server
+  - virtualmin-base
+  - virtualmin-config
+  - bind
+  - dovecot
+  - postfix
+  - sendmail
+  - exim
+  - proftpd
+  - vsftpd
+  - xinetd

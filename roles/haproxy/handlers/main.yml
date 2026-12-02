@@ -1,0 +1,3 @@
+---
+- name: Reload haproxy
+  ansible.builtin.systemd: {name: haproxy, state: reloaded}

@@ -1,0 +1,114 @@
+---
+- name: Install HAProxy
+  ansible.builtin.dnf:
+    name: [haproxy]
+    state: present
+
+- name: Dirs
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: haproxy
+    mode: "0750"
+  loop: ["{{ haproxy_cert_dir }}", "{{ haproxy_map | dirname }}"]
+
+# ---- TLS: staging uses the legacy LE cert; after DNS cutover certbot takes over ----
+- name: Staging cert bundle from legacy (cert + chain + key)
+  ansible.builtin.copy:
+    content: |
+      {{ lookup('ansible.builtin.file', migration_data_dir ~ '/tls/ssl.cert') }}
+      {{ lookup('ansible.builtin.file', migration_data_dir ~ '/tls/ssl.ca') }}
+      {{ lookup('ansible.builtin.file', migration_data_dir ~ '/tls/ssl.key') }}
+    dest: "{{ haproxy_cert_dir }}/{{ site_domain }}.pem"
+    owner: root
+    group: haproxy
+    mode: "0640"
+  no_log: true
+  when: not certbot_issue
+  notify: Reload haproxy
+
+- name: Host map
+  ansible.builtin.template:
+    src: hosts.map.j2
+    dest: "{{ haproxy_map }}"
+    mode: "0644"
+  notify: Reload haproxy
+
+- name: haproxy.cfg
+  ansible.builtin.template:
+    src: haproxy.cfg.j2
+    dest: /etc/haproxy/haproxy.cfg
+    mode: "0644"
+    validate: haproxy -c -f %s
+  notify: Reload haproxy
+
+- name: SELinux - allow HAProxy to reach any loopback port (podman backends)
+  ansible.posix.seboolean: {name: haproxy_connect_any, state: true, persistent: true}
+  when: ansible_facts['selinux'].status == "enabled"
+
+- name: HAProxy running
+  ansible.builtin.systemd:
+    name: haproxy
+    enabled: true
+    state: started
+
+# ---- Let's Encrypt after cutover: standalone on loopback behind HAProxy ----
+- name: certbot
+  ansible.builtin.dnf: {name: certbot, state: present}
+
+- name: certbot hook dir (certbot only creates it on first run)
+  ansible.builtin.file:
+    path: /etc/letsencrypt/renewal-hooks/deploy
+    state: directory
+    mode: "0755"
+
+- name: certbot deploy hook -> HAProxy pem
+  ansible.builtin.copy:
+    dest: /etc/letsencrypt/renewal-hooks/deploy/haproxy.sh
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      # Managed by Ansible
+      set -e
+      for d in $RENEWED_LINEAGE; do
+        n=$(basename "$d")
+        cat "$d/fullchain.pem" "$d/privkey.pem" > {{ haproxy_cert_dir }}/"$n".pem.new
+        chgrp haproxy {{ haproxy_cert_dir }}/"$n".pem.new; chmod 640 {{ haproxy_cert_dir }}/"$n".pem.new
+        mv {{ haproxy_cert_dir }}/"$n".pem.new {{ haproxy_cert_dir }}/"$n".pem
+      done
+      systemctl reload haproxy
+
+- name: Apply pending HAProxy config before ACME challenges
+  ansible.builtin.meta: flush_handlers
+
+- name: DNS of each certificate's names points at this host (else Let's Encrypt would fail)
+  ansible.builtin.shell: getent ahostsv4 {{ item.1 }} | awk 'NR==1{print $1}'
+  loop: "{{ certbot_certs | selectattr('issue') | subelements('domains') }}"
+  loop_control: {label: "{{ item.1 }}"}
+  register: _dns
+  changed_when: false
+  failed_when: _dns.stdout != ansible_host
+
+- name: Issue certificates
+  ansible.builtin.command: >
+    certbot certonly --standalone --non-interactive --agree-tos
+    {{ ('-m ' ~ certbot_email) if certbot_email | length > 0 else '--register-unsafely-without-email' }}
+    --http-01-address 127.0.0.1 --http-01-port {{ haproxy_acme_port }}
+    --cert-name {{ item.name }}{% for d in item.domains %} -d {{ d }}{% endfor %}
+  args:
+    creates: /etc/letsencrypt/live/{{ item.name }}/fullchain.pem
+  loop: "{{ certbot_certs | selectattr('issue') }}"
+  loop_control: {label: "{{ item.name }}: {{ item.domains | join(', ') }}"}
+  register: _le
+
+- name: Install fresh certificates into HAProxy
+  ansible.builtin.command: /etc/letsencrypt/renewal-hooks/deploy/haproxy.sh
+  environment:
+    RENEWED_LINEAGE: /etc/letsencrypt/live/{{ item.item.name }}
+  loop: "{{ _le.results | selectattr('changed') }}"
+  loop_control: {label: "{{ item.item.name }}"}
+
+- name: Renewal timer
+  ansible.builtin.systemd: {name: certbot-renew.timer, enabled: true, state: started}
+  when: certbot_certs | selectattr('issue') | length > 0
